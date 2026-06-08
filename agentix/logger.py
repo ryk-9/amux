@@ -6,7 +6,7 @@ from typing import IO
 
 from pydantic import BaseModel
 
-from agent0.schemas import LogEntry
+from agentix.schemas import LogEntry
 
 
 class SessionLogger:

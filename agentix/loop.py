@@ -7,7 +7,7 @@ from typing import Any
 import anthropic
 from anthropic import APIStatusError
 
-from agent0.errors import (
+from agentix.errors import (
     ContextOverflow,
     HaltError,
     MaxRetriesError,
@@ -15,8 +15,8 @@ from agent0.errors import (
     ToolError,
     ValidationError,
 )
-from agent0.logger import SessionLogger
-from agent0.schemas import (
+from agentix.logger import SessionLogger
+from agentix.schemas import (
     AgentInput,
     AgentOutput,
     ErrorLog,
@@ -25,7 +25,7 @@ from agent0.schemas import (
     SessionEnd,
     SessionStart,
 )
-from agent0.tools.registry import dispatch, get_tool_schemas
+from agentix.tools.registry import dispatch, get_tool_schemas
 
 MODEL = "claude-opus-4-5"
 CONTEXT_LIMIT = 180_000

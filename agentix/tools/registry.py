@@ -4,10 +4,10 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ValidationError as PydanticValidationError
 
-from agent0.errors import ToolError, ValidationError
-from agent0.logger import SessionLogger
-from agent0.schemas import BashInput, ToolDispatch, ToolResult
-from agent0.tools.bash import bash
+from agentix.errors import ToolError, ValidationError
+from agentix.logger import SessionLogger
+from agentix.schemas import BashInput, ToolDispatch, ToolResult
+from agentix.tools.bash import bash
 
 TOOL_REGISTRY: dict[str, tuple[type[BaseModel], Callable]] = {
     "bash": (BashInput, bash),

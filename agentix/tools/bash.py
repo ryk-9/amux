@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from agent0.schemas import BashInput, BashOutput
+from agentix.schemas import BashInput, BashOutput
 
 STDOUT_CAP = 8000
 TRUNCATION_MARKER = "\n[TRUNCATED: output exceeded 8000 chars]"

@@ -1,32 +1,32 @@
-class AmuxError(Exception):
+class AgentixError(Exception):
     def __init__(self, message: str, context: dict = {}):
         super().__init__(message)
         self.context = context
 
 
-class ToolError(AmuxError):
+class ToolError(AgentixError):
     """Tool execution failed; retry may help."""
 
 
-class ValidationError(AmuxError):
+class ValidationError(AgentixError):
     """LLM output was malformed; retry with schema feedback."""
 
 
-class TaskImpossible(AmuxError):
+class TaskImpossible(AgentixError):
     """Information doesn't exist or task cannot be done; escalate, don't retry."""
 
 
-class ContextOverflow(AmuxError):
+class ContextOverflow(AgentixError):
     """Token budget exceeded; halt in phase 1."""
 
 
-class RateLimitError(AmuxError):
+class RateLimitError(AgentixError):
     """HTTP 429; exponential backoff."""
 
 
-class MaxRetriesError(AmuxError):
+class MaxRetriesError(AgentixError):
     """Retry budget exhausted; halt."""
 
 
-class HaltError(AmuxError):
+class HaltError(AgentixError):
     """Unrecoverable error; surface and stop."""

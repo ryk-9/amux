@@ -1,12 +1,12 @@
-# agent0 — CLAUDE.md
+# agentix — CLAUDE.md
 
 ## What This Is
 
-agent0 is a minimal, auditable, hardened single-agent loop built on the Anthropic Messages API. Phase 1 scope: one agent, one tool (`bash`), no multi-agent dispatch, no blackboard, no Postgres, no vector store. The goal is a loop that runs correctly and fails loudly.
+agentix is a minimal, auditable, hardened single-agent loop built on the Anthropic Messages API. Phase 1 scope: one agent, one tool (`bash`), no multi-agent dispatch, no blackboard, no Postgres, no vector store. The goal is a loop that runs correctly and fails loudly.
 
 Everything built in phase 1 carries forward permanently. The error taxonomy, Pydantic schemas, JSONL logger, and loop structure are the foundation for all subsequent phases. They are not throwaway scaffolding.
 
-The project will eventually become a full orchestrator-worker multi-agent system ("amux", as in agent multiplexer) with a shared blackboard, long-term memory (pgvector + Postgres), and integrations (Google Drive, Slack, Gmail, HubSpot, Notion). Phase 1 is not that. Stay in scope.
+The project will eventually become a full orchestrator-worker multi-agent system ("agentix", as in agent multiplexer) with a shared blackboard, long-term memory (pgvector + Postgres), and integrations (Google Drive, Slack, Gmail, HubSpot, Notion). Phase 1 is not that. Stay in scope.
 
 ---
 
@@ -33,8 +33,8 @@ Phase 1 implements only `call(f, a)` via `bash`. The others are phase 2+.
 ## Project Structure
 
 ```
-agent0/
-├── agent0/
+agentix/
+├── agentix/
 │   ├── errors.py       # exception taxonomy — build first
 │   ├── schemas.py      # all Pydantic models — build second
 │   ├── logger.py       # JSONL session logger — build third
@@ -72,18 +72,18 @@ dependencies = [
 Defined in `errors.py`. Build before anything else; everything else catches or raises these.
 
 ```python
-class AmuxError(Exception):
+class AgentixError(Exception):
     def __init__(self, message: str, context: dict = {}):
         super().__init__(message)
         self.context = context
 
-class ToolError(AmuxError): pass        # tool failed; retry may help
-class ValidationError(AmuxError): pass  # LLM output malformed; retry with schema feedback
-class TaskImpossible(AmuxError): pass   # information doesn't exist; escalate, don't retry
-class ContextOverflow(AmuxError): pass  # token budget exceeded; halt in phase 1
-class RateLimitError(AmuxError): pass   # 429; exponential backoff
-class MaxRetriesError(AmuxError): pass  # retry budget exhausted; halt
-class HaltError(AmuxError): pass        # unrecoverable; surface and stop
+class ToolError(AgentixError): pass        # tool failed; retry may help
+class ValidationError(AgentixError): pass  # LLM output malformed; retry with schema feedback
+class TaskImpossible(AgentixError): pass   # information doesn't exist; escalate, don't retry
+class ContextOverflow(AgentixError): pass  # token budget exceeded; halt in phase 1
+class RateLimitError(AgentixError): pass   # 429; exponential backoff
+class MaxRetriesError(AgentixError): pass  # retry budget exhausted; halt
+class HaltError(AgentixError): pass        # unrecoverable; surface and stop
 ```
 
 Retry strategy is determined entirely by exception type, never by inspecting the message string. Every raise site passes structured `context: dict`.
@@ -243,7 +243,7 @@ As conversation history grows, the system prompt's relative weight in the attent
 Defined in `cli.py` using `typer`.
 
 ```bash
-python -m agent0 "list the python files in the current directory"
+python -m agentix "list the python files in the current directory"
 ```
 
 Generates a short `session_id` (`uuid4()[:8]`), creates a `SessionLogger`, runs `asyncio.run(loop.run(...))`, closes the logger in `finally`. All unhandled exceptions are logged before re-raising.
@@ -256,13 +256,13 @@ The following must all pass before phase 2 begins:
 
 ```bash
 # 1. Normal task
-python -m agent0 "list the python files in the current directory"
+python -m agentix "list the python files in the current directory"
 
 # 2. Multi-step task — agent uses bash more than once
-python -m agent0 "count the total lines of code in this project"
+python -m agentix "count the total lines of code in this project"
 
 # 3. Tool failure — error appears in log; agent reports cleanly
-python -m agent0 "read the file /nonexistent/path.txt"
+python -m agentix "read the file /nonexistent/path.txt"
 
 # 4. Log integrity — every line is valid JSON
 cat sessions/{id}/audit.jsonl | python -c "

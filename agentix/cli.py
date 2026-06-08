@@ -6,10 +6,10 @@ import uuid
 import typer
 from dotenv import load_dotenv
 
-from agent0.errors import AmuxError
-from agent0.logger import SessionLogger
-from agent0.loop import run
-from agent0.schemas import AgentInput, ErrorLog
+from agentix.errors import AgentixError
+from agentix.logger import SessionLogger
+from agentix.loop import run
+from agentix.schemas import AgentInput, ErrorLog
 
 load_dotenv()
 
@@ -31,7 +31,7 @@ def main(task: str = typer.Argument(..., help="The task for the agent to complet
             f"Tokens: {result.total_input_tokens} in / {result.total_output_tokens} out  "
             f"Duration: {result.duration:.1f}s  Session: {session_id}"
         )
-    except AmuxError as exc:
+    except AgentixError as exc:
         logger.log("error", ErrorLog(
             error_type=type(exc).__name__,
             message=str(exc),
