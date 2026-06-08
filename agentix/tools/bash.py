@@ -1,21 +1,17 @@
-from __future__ import annotations
+# agentix/tools/bash.py
 
+from __future__ import annotations
 import asyncio
 import time
-
+from agentix.tools.base import ToolContext
 from agentix.schemas import BashInput, BashOutput
+from agentix.errors import ToolError
 
 STDOUT_CAP = 8000
 TRUNCATION_MARKER = "\n[TRUNCATED: output exceeded 8000 chars]"
 
 
-async def bash(inp: BashInput) -> BashOutput:
-    """Execute a shell command and always return a BashOutput.
-
-    Never raises — all error conditions (timeout, launch failure, non-zero exit)
-    are captured in the returned BashOutput. Callers inspect exit_code and raise
-    ToolError themselves, so they can log the output before raising.
-    """
+async def bash(inp: BashInput, ctx: ToolContext) -> BashOutput:
     start = time.monotonic()
 
     try:
@@ -25,34 +21,38 @@ async def bash(inp: BashInput) -> BashOutput:
             stderr=asyncio.subprocess.PIPE,
         )
     except Exception as exc:
-        elapsed = time.monotonic() - start
-        return BashOutput(
+        elapsed_ms = (time.monotonic() - start) * 1000
+        out = BashOutput(
             command=inp.command,
             stdout="",
             stderr=f"Failed to launch command: {exc}",
             exit_code=-1,
             truncated=False,
-            elapsed=elapsed,
+            latency_ms=elapsed_ms,
+        )
+        raise ToolError(
+            "Command failed to launch",
+            context={"exit_code": -1, "stderr": out.stderr, "command": inp.command},
         )
 
     try:
         raw_stdout, raw_stderr = await asyncio.wait_for(
-            proc.communicate(), timeout=inp.timeout
+            proc.communicate(), timeout=inp.timeout_seconds
         )
     except asyncio.TimeoutError:
         proc.kill()
         await proc.communicate()
-        elapsed = time.monotonic() - start
-        return BashOutput(
-            command=inp.command,
-            stdout="",
-            stderr=f"Command timed out after {inp.timeout}s",
-            exit_code=-1,
-            truncated=False,
-            elapsed=elapsed,
+        elapsed_ms = (time.monotonic() - start) * 1000
+        raise ToolError(
+            f"Command timed out after {inp.timeout_seconds}s",
+            context={
+                "exit_code": -1,
+                "stderr": f"Command timed out after {inp.timeout_seconds}s",
+                "command": inp.command,
+            },
         )
 
-    elapsed = time.monotonic() - start
+    elapsed_ms = (time.monotonic() - start) * 1000
     stdout = raw_stdout.decode("utf-8", errors="replace")
     stderr = raw_stderr.decode("utf-8", errors="replace")
     exit_code = proc.returncode if proc.returncode is not None else -1
@@ -61,11 +61,19 @@ async def bash(inp: BashInput) -> BashOutput:
     if truncated:
         stdout = stdout[:STDOUT_CAP] + TRUNCATION_MARKER
 
-    return BashOutput(
+    out = BashOutput(
         command=inp.command,
         stdout=stdout,
         stderr=stderr,
         exit_code=exit_code,
         truncated=truncated,
-        elapsed=elapsed,
+        latency_ms=elapsed_ms,
     )
+
+    if exit_code != 0:
+        raise ToolError(
+            f"Command exited with code {exit_code}",
+            context={"exit_code": exit_code, "stderr": stderr, "command": inp.command},
+        )
+
+    return out

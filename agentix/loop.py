@@ -1,227 +1,213 @@
-from __future__ import annotations
+# agentix/loop.py
 
 import asyncio
+import uuid
 import time
-from typing import Any
-
+import json
+from collections import defaultdict
 import anthropic
-from anthropic import APIStatusError
-
-from agentix.errors import (
-    ContextOverflow,
-    HaltError,
-    MaxRetriesError,
-    RateLimitError,
-    ToolError,
-    ValidationError,
-)
-from agentix.logger import SessionLogger
 from agentix.schemas import (
     AgentInput,
     AgentOutput,
-    ErrorLog,
     LLMCall,
-    LLMResponse,
-    SessionEnd,
     SessionStart,
+    SessionEnd,
+    ErrorLog,
+)
+from agentix.errors import (
+    ToolError,
+    ValidationError,
+    ContextOverflow,
+    RateLimitError,
+    MaxRetriesError,
+    HaltError,
 )
 from agentix.tools.registry import dispatch, get_tool_schemas
+from agentix.tools.base import ToolContext
+from agentix.logger import SessionLogger
 
 MODEL = "claude-opus-4-5"
 CONTEXT_LIMIT = 180_000
 CONTEXT_THRESHOLD = 0.85
-MAX_RETRIES: dict[str, int] = {"tool": 1, "validation": 1, "rate_limit": 3}
+MAX_RETRIES = {"tool": 1, "validation": 1, "rate_limit": 3}
 
 SYSTEM_PROMPT = """\
-You are a precise, efficient agent that completes tasks using shell commands.
+You are a general-purpose assistant with access to a bash shell.
 
-Constraints:
-- Use only the bash tool; do not ask for clarification unless the task is genuinely ambiguous.
-- If a task is impossible (the information doesn't exist, the file doesn't exist, etc.), say so clearly and stop.
-- Do not run commands that require user interaction or that run indefinitely.
+CONSTRAINTS:
+1. Use bash for all file operations, data processing, and any task expressible as a shell command.
+2. Output is capped at 8000 characters — if you need more, narrow the command.
+3. Do NOT use commands requiring user interaction or that run indefinitely.
 
-Output format:
-- Report results concisely. Include relevant output. Do not pad with explanation.
+OUTPUT: Plain text response to the user. Be concise and direct.
 
-Tool use:
-- The bash tool output is capped at 8000 characters. If you need more, narrow the command.
-- Non-zero exit codes are errors. Read stderr before retrying.
+TOOL USE: Use bash to accomplish tasks. If a task cannot be completed with bash, explain why.\
 """
 
 
-async def run(agent_input: AgentInput, logger: SessionLogger) -> AgentOutput:
+async def run(
+    agent_input: AgentInput,
+    logger: SessionLogger,
+    agent_config=None,  # AgentConfig | None — None = phase 1 behavior
+    pool=None,  # asyncpg.Pool | None
+) -> AgentOutput:
     client = anthropic.AsyncAnthropic()
-    tools = get_tool_schemas()
-    session_start = time.monotonic()
 
-    logger.log("session_start", SessionStart(
-        session_id=agent_input.session_id,
-        task=agent_input.task,
-    ))
+    # determine system prompt and tool surface
+    system_prompt = agent_config.system_prompt if agent_config else SYSTEM_PROMPT
+    allowed_tools = agent_config.tools if agent_config else None
 
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": agent_input.task}
-    ]
+    # build ToolContext — this is what gets injected into every tool call
+    ctx = ToolContext(
+        session_id=uuid.UUID(agent_input.session_id),
+        agent_id=agent_input.agent_id,
+        logger=logger,
+        pool=pool,
+        allowed_tools=allowed_tools,
+    )
 
-    retry_counts: dict[str, int] = {"tool": 0, "validation": 0, "rate_limit": 0}
-    total_input_tokens = 0
-    total_output_tokens = 0
+    messages = [{"role": "user", "content": agent_input.task}]
+    total_input = 0
+    total_output = 0
+    retry_counts: dict[str, int] = defaultdict(int)
+
+    await logger.log(
+        "session_start",
+        SessionStart(
+            session_id=agent_input.session_id,
+            agent_id=agent_input.agent_id,
+            task=agent_input.task,
+        ),
+    )
 
     while True:
-        # --- Token count check ---
-        try:
-            count_response = await client.beta.messages.count_tokens(
-                model=MODEL,
-                system=SYSTEM_PROMPT,
-                tools=tools,  # type: ignore[arg-type]
-                messages=messages,  # type: ignore[arg-type]
-                betas=["token-counting-2024-11-01"],
-            )
-            token_count = count_response.input_tokens
-        except Exception as exc:
-            raise HaltError(
-                f"Token counting failed: {exc}",
-                context={"error": str(exc)},
-            )
-
-        if token_count > CONTEXT_LIMIT * CONTEXT_THRESHOLD:
-            raise ContextOverflow(
-                f"Token count {token_count} exceeds threshold "
-                f"{int(CONTEXT_LIMIT * CONTEXT_THRESHOLD)}",
-                context={"token_count": token_count, "limit": CONTEXT_LIMIT},
-            )
-
-        logger.log("llm_call", LLMCall(
+        # count tokens before every call
+        token_count = await client.beta.messages.count_tokens(
             model=MODEL,
-            message_count=len(messages),
-            token_count=token_count,
-        ))
+            system=system_prompt,
+            tools=get_tool_schemas(allowed_tools),
+            messages=messages,
+        )
+        if token_count.input_tokens > CONTEXT_LIMIT * CONTEXT_THRESHOLD:
+            raise ContextOverflow(
+                "Token budget exceeded",
+                context={
+                    "tokens": token_count.input_tokens,
+                    "limit": CONTEXT_LIMIT,
+                    "agent_id": agent_input.agent_id,
+                },
+            )
 
-        # --- LLM call ---
-        call_start = time.monotonic()
+        await logger.log(
+            "llm_call",
+            LLMCall(
+                call_id=f"call-{int(time.monotonic() * 1000)}",
+                session_id=agent_input.session_id,
+                agent_id=agent_input.agent_id,
+                model=MODEL,
+                input_tokens=token_count.input_tokens,
+                messages_count=len(messages),
+            ),
+        )
+
         try:
+            start = time.monotonic()
             response = await client.messages.create(
                 model=MODEL,
-                system=SYSTEM_PROMPT,
-                tools=tools,  # type: ignore[arg-type]
-                messages=messages,  # type: ignore[arg-type]
+                system=system_prompt,
+                tools=get_tool_schemas(allowed_tools),
+                messages=messages,
                 max_tokens=4096,
             )
-        except APIStatusError as exc:
-            if exc.status_code == 429:
-                retry_counts["rate_limit"] += 1
-                if retry_counts["rate_limit"] > MAX_RETRIES["rate_limit"]:
-                    raise MaxRetriesError(
-                        "Rate limit retry budget exhausted",
-                        context={"retries": retry_counts["rate_limit"]},
-                    )
-                wait = 2 ** retry_counts["rate_limit"]
-                await asyncio.sleep(wait)
-                continue
-            raise HaltError(
-                f"API error {exc.status_code}: {exc.message}",
-                context={"status_code": exc.status_code, "message": exc.message},
-            )
+            latency = (time.monotonic() - start) * 1000
+        except anthropic.RateLimitError:
+            if retry_counts["rate_limit"] >= MAX_RETRIES["rate_limit"]:
+                raise MaxRetriesError("Rate limit retries exhausted")
+            retry_counts["rate_limit"] += 1
+            await asyncio.sleep(2 ** retry_counts["rate_limit"])
+            continue
 
-        latency = time.monotonic() - call_start
-        retry_counts["rate_limit"] = 0
+        total_input += response.usage.input_tokens
+        total_output += response.usage.output_tokens
 
-        logger.log("llm_response", LLMResponse(
-            model=MODEL,
-            stop_reason=response.stop_reason or "unknown",
-            input_tokens=response.usage.input_tokens,
-            output_tokens=response.usage.output_tokens,
-            latency=latency,
-        ))
-
-        total_input_tokens += response.usage.input_tokens
-        total_output_tokens += response.usage.output_tokens
-
-        # --- Append assistant turn BEFORE tool results ---
-        assistant_content = [block.model_dump() for block in response.content]
-        messages.append({"role": "assistant", "content": assistant_content})
-
-        # --- End turn ---
-        if response.stop_reason == "end_turn":
-            text_parts = [
-                block.text
-                for block in response.content
-                if hasattr(block, "text")
-            ]
-            final_response = " ".join(text_parts).strip()
-
-            logger.log("session_end", SessionEnd(
+        await logger.log(
+            "llm_response",
+            LLMCall(
+                call_id=f"resp-{int(time.monotonic() * 1000)}",
                 session_id=agent_input.session_id,
-                outcome="success",
-                duration=time.monotonic() - session_start,
-                total_input_tokens=total_input_tokens,
-                total_output_tokens=total_output_tokens,
-            ))
+                agent_id=agent_input.agent_id,
+                model=MODEL,
+                input_tokens=response.usage.input_tokens,
+                output_tokens=response.usage.output_tokens,
+                stop_reason=response.stop_reason,
+                latency_ms=latency,
+            ),
+        )
 
+        messages.append({"role": "assistant", "content": response.content})
+
+        if response.stop_reason == "end_turn":
+            text = next((b.text for b in response.content if b.type == "text"), "")
+            await logger.log(
+                "session_end",
+                SessionEnd(
+                    session_id=agent_input.session_id,
+                    agent_id=agent_input.agent_id,
+                    outcome="success",
+                    total_input_tokens=total_input,
+                    total_output_tokens=total_output,
+                ),
+            )
             return AgentOutput(
                 session_id=agent_input.session_id,
+                agent_id=agent_input.agent_id,
+                result=text,
                 outcome="success",
-                response=final_response,
-                total_input_tokens=total_input_tokens,
-                total_output_tokens=total_output_tokens,
-                duration=time.monotonic() - session_start,
+                total_input_tokens=total_input,
+                total_output_tokens=total_output,
             )
 
-        # --- Tool use ---
         if response.stop_reason == "tool_use":
-            tool_results: list[dict[str, Any]] = []
-
+            tool_results = []
             for block in response.content:
                 if block.type != "tool_use":
                     continue
-
-                tool_use_id = block.id
-                tool_name = block.name
-                raw_input = block.input if isinstance(block.input, dict) else {}
-
                 try:
-                    content_str, is_error = await dispatch(
-                        tool_name=tool_name,
-                        tool_use_id=tool_use_id,
-                        raw_input=raw_input,
-                        logger=logger,
-                    )
+                    result = await dispatch(block.name, block.input, ctx)
                     retry_counts["tool"] = 0
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use_id,
-                        "content": content_str,
-                    })
-
-                except (ToolError, ValidationError) as exc:
-                    error_key = "validation" if isinstance(exc, ValidationError) else "tool"
-                    retry_counts[error_key] += 1
-
-                    logger.log("error", ErrorLog(
-                        error_type=type(exc).__name__,
-                        message=str(exc),
-                        context=exc.context,
-                    ))
-
-                    if retry_counts[error_key] > MAX_RETRIES[error_key]:
+                    tool_results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": json.dumps(result),
+                        }
+                    )
+                except (ToolError, ValidationError) as e:
+                    if retry_counts["tool"] >= MAX_RETRIES["tool"]:
                         raise MaxRetriesError(
-                            f"{error_key} retry budget exhausted after "
-                            f"{retry_counts[error_key]} attempts",
-                            context={"error_key": error_key, "last_error": str(exc)},
+                            "Tool retry budget exhausted",
+                            context=getattr(e, "context", {}),
                         )
-
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use_id,
-                        "content": f"{type(exc).__name__}: {exc}\nContext: {exc.context}",
-                        "is_error": True,
-                    })
+                    retry_counts["tool"] += 1
+                    await logger.log(
+                        "error",
+                        ErrorLog(
+                            session_id=agent_input.session_id,
+                            agent_id=agent_input.agent_id,
+                            error_type=type(e).__name__,
+                            message=str(e),
+                            context=getattr(e, "context", {}),
+                        ),
+                    )
+                    tool_results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "is_error": True,
+                            "content": json.dumps(
+                                {"error": str(e), "context": getattr(e, "context", {})}
+                            ),
+                        }
+                    )
 
             messages.append({"role": "user", "content": tool_results})
-            continue
-
-        # Unexpected stop reason
-        raise HaltError(
-            f"Unexpected stop_reason: {response.stop_reason}",
-            context={"stop_reason": response.stop_reason},
-        )

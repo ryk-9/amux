@@ -1,7 +1,7 @@
 class AgentixError(Exception):
-    def __init__(self, message: str, context: dict = {}):
+    def __init__(self, message: str, context: dict | None = None):
         super().__init__(message)
-        self.context = context
+        self.context = context if context is not None else {}
 
 
 class ToolError(AgentixError):

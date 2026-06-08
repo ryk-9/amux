@@ -1,0 +1,4 @@
+{"type":"session_start","session_id":"6fdd83bb","timestamp":"2026-06-08T16:07:32.373935Z","payload":{"session_id":"6fdd83bb","task":"explain what you are to a 15 year old"}}
+{"type":"llm_call","session_id":"6fdd83bb","timestamp":"2026-06-08T16:07:32.709692Z","payload":{"model":"claude-opus-4-5","message_count":1,"token_count":862}}
+{"type":"llm_response","session_id":"6fdd83bb","timestamp":"2026-06-08T16:07:41.324226Z","payload":{"model":"claude-opus-4-5","stop_reason":"end_turn","input_tokens":862,"output_tokens":268,"latency":8.613687791017583}}
+{"type":"session_end","session_id":"6fdd83bb","timestamp":"2026-06-08T16:07:41.328473Z","payload":{"session_id":"6fdd83bb","outcome":"success","duration":8.954587167012505,"total_input_tokens":862,"total_output_tokens":268}}
