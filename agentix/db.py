@@ -5,6 +5,7 @@ import json
 import os
 from typing import Any
 from dotenv import load_dotenv
+from pgvector.asyncpg import register_vector
 
 load_dotenv()
 
@@ -19,6 +20,7 @@ async def _init_connection(conn: asyncpg.Connection) -> None:
     await conn.set_type_codec(
         "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
     )
+    await register_vector(conn)  # registers vector type for this connection
 
 
 async def create_pool() -> asyncpg.Pool:

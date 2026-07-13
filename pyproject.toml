@@ -9,6 +9,9 @@ dependencies = [
     "asyncpg",
     "python-dotenv",
     "typer",
+    "pgvector",
+    "openai",
+    "httpx>=0.27"
 ]
 
 [project.scripts]

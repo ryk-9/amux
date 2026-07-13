@@ -1,110 +1,107 @@
-from __future__ import annotations
+# agentix/cli.py
 
 import asyncio
+import time
 import uuid
-
 import typer
-from dotenv import load_dotenv
-
-from agentix.errors import AgentixError
-from agentix.logger import SessionLogger
-from agentix.loop import run
 from agentix.schemas import AgentInput, ErrorLog
+from agentix.loop import run
+from agentix.logger import SessionLogger
+from agentix.db import create_pool, execute
+from agentix.agents.registry import get_agent
+from agentix.memory.retrieval import retrieve_prior_context
 
-load_dotenv()
-
-app = typer.Typer(add_completion=False)
+app = typer.Typer()
+entry_point = app
 
 
 @app.command()
-def main(
-    task: str = typer.Argument(..., help="The task for the agent to complete."),
-    orchestrator: bool = typer.Option(False, "--orchestrator", help="Run as orchestrator with DB pool and sub-agent support."),
-) -> None:
+def main(task: str, orchestrator: bool = typer.Option(False, "--orchestrator")):
+    asyncio.run(_main(task, orchestrator))
+
+
+async def _main(task: str, use_orchestrator: bool):
+    from agentix import blackboard
+    from agentix.agents import specialists  # noqa: F401 — triggers blackboard.register() calls
+    assert blackboard.REGISTRY, "blackboard schemas not registered — check the specialists import above"
+
+    pool = await create_pool()
     session_id = str(uuid.uuid4())
-    logger = SessionLogger(session_id)
+    agent_config = get_agent("orchestrator") if use_orchestrator else None
+    logger = SessionLogger(session_id, agent_id="orchestrator")
 
-    async def _run() -> None:
-        pool = None
-        agent_config = None
+    # insert session row before anything runs
+    await execute(
+        pool,
+        "INSERT INTO sessions (id, task) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING",
+        uuid.UUID(session_id),
+        task,
+    )
 
-        agent_id = "default"
-        if orchestrator:
-            from agentix.db import create_pool, execute
-            from agentix.agents.registry import get_agent
-            from agentix.blackboard import register, REGISTRY
-            from agentix.schemas import TaskPlanSchema, WorkerResultSchema
+    prior_context = await retrieve_prior_context(task, pool)
 
-            register("task_plan", TaskPlanSchema)
-            register("worker_result", WorkerResultSchema)
-
-            pool = await create_pool()
-            logger.pool = pool        # give the orchestrator's logger DB access
-            logger.agent_id = "orchestrator"
-            await execute(pool, "INSERT INTO sessions (id, task) VALUES ($1, $2)", uuid.UUID(session_id), task)
-            agent_config = get_agent("orchestrator")
-            agent_id = "orchestrator"
-
-        try:
-            result = await run(
-                AgentInput(task=task, session_id=session_id, agent_id=agent_id),
-                logger,
-                agent_config=agent_config,
-                pool=pool,
-            )
-        finally:
-            if pool is not None:
-                try:
-                    await pool.execute(
-                        "UPDATE sessions SET status='closed', closed_at=NOW() WHERE id=$1",
-                        uuid.UUID(session_id),
-                    )
-                except Exception:
-                    pass
-                await pool.close()
-
-        return result
+    start = time.monotonic()
+    result = None
 
     try:
-        result = asyncio.run(_run())
-        typer.echo(f"\n[{result.outcome.upper()}] {result.result}")
-        typer.echo(
-            f"Tokens: {result.total_input_tokens} in / {result.total_output_tokens} out  "
-            f"Session: {session_id}"
+        result = await run(
+            agent_input=AgentInput(
+                task=task,
+                session_id=session_id,
+                agent_id="orchestrator" if use_orchestrator else "default",
+            ),
+            logger=logger,
+            agent_config=agent_config,
+            pool=pool,
+            prior_context=prior_context,
         )
-    except AgentixError as exc:
-        asyncio.run(logger.log(
+        print(result.result)
+        outcome = result.outcome
+
+    except Exception as e:
+        outcome = "failure"
+        await logger.log(
             "error",
             ErrorLog(
                 session_id=session_id,
-                agent_id="cli",
-                error_type=type(exc).__name__,
-                message=str(exc),
-                context=exc.context,
+                agent_id="orchestrator",
+                error_type=type(e).__name__,
+                message=str(e),
+                context=getattr(e, "context", {}),
             ),
-        ))
-        typer.echo(f"\n[ERROR] {type(exc).__name__}: {exc}", err=True)
-        raise typer.Exit(code=1)
-    except Exception as exc:
-        asyncio.run(logger.log(
-            "error",
-            ErrorLog(
-                session_id=session_id,
-                agent_id="cli",
-                error_type=type(exc).__name__,
-                message=str(exc),
-                context={},
-            ),
-        ))
-        typer.echo(f"\n[ERROR] Unexpected: {exc}", err=True)
-        raise typer.Exit(code=1)
+        )
+        raise
+
     finally:
+        elapsed = time.monotonic() - start
+        total_tokens = (
+            (result.total_input_tokens + result.total_output_tokens)
+            if result is not None
+            else 0
+        )
+
+        # bridge: only runs here, only for top-level sessions
+        # sub-agents go through delegate_tool, never through cli.py
+        from agentix.memory.bridge import run_bridge
+
+        await run_bridge(
+            session_id=uuid.UUID(session_id),
+            task=task,
+            outcome=outcome,
+            total_tokens=total_tokens,
+            duration_seconds=elapsed,
+            pool=pool,
+        )
+
+        # mark session closed regardless of bridge outcome
+        # run_bridge handles its own status update on failure
+        await execute(
+            pool,
+            """UPDATE sessions
+               SET status = 'closed', closed_at = NOW()
+               WHERE id = $1 AND status = 'active'""",
+            uuid.UUID(session_id),
+        )
+
         logger.close()
-
-
-def entry_point() -> None:
-    app()
-
-
-if __name__ == "__main__":
-    entry_point()
+        await pool.close()

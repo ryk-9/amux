@@ -1,13 +1,11 @@
 # agentix/tools/delegate.py
 
 import asyncio
-import uuid
 from pydantic import BaseModel
 from agentix.tools.base import ToolContext
 from agentix.agents.registry import get_agent
-from agentix.schemas import AgentInput, AgentOutput
+from agentix.schemas import AgentInput
 from agentix.logger import SessionLogger
-from agentix.errors import ToolError
 
 SEMAPHORE = asyncio.Semaphore(5)
 
@@ -25,6 +23,8 @@ class DelegateOutput(BaseModel):
     session_id: str
     total_input_tokens: int
     total_output_tokens: int
+    error_details: str | None = None
+    error_type: str | None = None
 
 
 async def delegate_tool(input: DelegateInput, ctx: ToolContext) -> DelegateOutput:
@@ -42,7 +42,7 @@ async def delegate_tool(input: DelegateInput, ctx: ToolContext) -> DelegateOutpu
 
     # subagent logger, aligned on session_id
     sub_logger = SessionLogger(
-        session_id=str(ctx.session_id), agent_id=input.agent_name, pool=ctx.pool
+        session_id=str(ctx.session_id), agent_id=input.agent_name
     )
 
     agent_input = AgentInput(
@@ -61,13 +61,14 @@ async def delegate_tool(input: DelegateInput, ctx: ToolContext) -> DelegateOutpu
                 pool=ctx.pool,
             )
     except Exception as e:
-        # subagent crashed
         return DelegateOutput(
             agent_name=input.agent_name,
             outcome="failure",
             session_id=str(ctx.session_id),
             total_input_tokens=0,
             total_output_tokens=0,
+            error_details=str(e),
+            error_type=type(e).__name__,
         )
     finally:
         sub_logger.close()
