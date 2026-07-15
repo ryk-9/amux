@@ -1,7 +1,8 @@
 # agentix/agents/specialists.py
 #
 # Specialist agent system prompts, tool surfaces, and blackboard schema
-# registrations. Importing this module registers all specialist output schemas.
+# registrations. Registration is explicit — call register_all_schemas()
+# before touching the blackboard; importing this module has no side effect.
 
 from agentix import blackboard
 from agentix.schemas import (
@@ -19,13 +20,16 @@ from agentix.schemas import (
 # unregistered (write-through). Registered keys are validated on write so
 # agents cannot publish malformed results.
 
-blackboard.register("task_plan",       TaskPlanSchema)
-blackboard.register("research_output", ResearchResultSchema)
-blackboard.register("writing_output",  WritingResultSchema)
-blackboard.register("data_output",     DataResultSchema)
-blackboard.register("comms_output",    CommsResultSchema)
-blackboard.register("critic_input",    CriticReadInput)
-blackboard.register("critique_result", CritiqueResult)
+
+def register_all_schemas() -> None:
+    blackboard.register("task_plan",       TaskPlanSchema)
+    blackboard.register("research_output", ResearchResultSchema)
+    blackboard.register("writing_output",  WritingResultSchema)
+    blackboard.register("data_output",     DataResultSchema)
+    blackboard.register("comms_output",    CommsResultSchema)
+    blackboard.register("critic_input",    CriticReadInput)
+    blackboard.register("critique_result", CritiqueResult)
+
 
 # ── System prompts ─────────────────────────────────────────────────────────────
 

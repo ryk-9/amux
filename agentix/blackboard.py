@@ -3,7 +3,7 @@
 import uuid
 import asyncpg
 from pydantic import BaseModel
-from agentix.db import fetch_one, fetch_val
+from agentix.db import fetch_one
 from agentix.errors import ToolError, ValidationError
 
 # key registry populated at startup
@@ -22,7 +22,14 @@ def _get_schema(key: str) -> type[BaseModel] | None:
     return REGISTRY.get(base_key)
 
 
-# CTE insert: computes next version and inserts atomically. UNIQUE constraint catches concurrent writes.
+# Transaction-scoped advisory lock on (session_id, key) — serializes writers
+# to the same key across processes (a Python asyncio.Lock can't, since agents
+# run as separate OS processes). Different keys hash to different lock ids
+# and don't contend.
+_ADVISORY_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+
+# Computes next_version and inserts atomically; serialized by the lock above,
+# so concurrent writers can no longer collide on the same version.
 _CTE_INSERT = """
 WITH current_version AS (
     SELECT COALESCE(MAX(version), 0) + 1 AS next_version
@@ -98,22 +105,23 @@ async def write(
         payload = value
         schema_name = "unregistered"
 
-    # attempt insert; fetch_val returns the RETURNING version directly
-    for attempt in range(2):
-        try:
-            version = await fetch_val(
-                pool, _CTE_INSERT, session_id, key, payload, schema_name, agent_id
-            )
-            return version
-        except asyncpg.UniqueViolationError:
-            if attempt == 1:
+    # Lock and insert share one connection/transaction — pg_advisory_xact_lock
+    # is scoped to both; a pool-level helper acquiring a connection per call
+    # would release it too early.
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.fetchval(_ADVISORY_LOCK, f"{session_id}:{key}")
+            try:
+                return await conn.fetchval(
+                    _CTE_INSERT, session_id, key, payload, schema_name, agent_id
+                )
+            except asyncpg.UniqueViolationError:
                 raise ToolError(
-                    "Blackboard write conflict unresolved after retry",
+                    "Blackboard write conflict under advisory lock — should not happen",
                     context={"key": key, "session_id": str(session_id)},
                 )
-            # attempt 0: loop and retry — CTE recomputes next_version
-        except asyncpg.ForeignKeyViolationError:
-            raise ToolError(
-                "Session ID does not exist — create session row first",
-                context={"session_id": str(session_id)},
-            )
+            except asyncpg.ForeignKeyViolationError:
+                raise ToolError(
+                    "Session ID does not exist — create session row first",
+                    context={"session_id": str(session_id)},
+                )

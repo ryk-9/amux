@@ -1,11 +1,11 @@
 # agentix/tools/delegate.py
 
 import asyncio
+import sys
 from pydantic import BaseModel
 from agentix.tools.base import ToolContext
 from agentix.agents.registry import get_agent
-from agentix.schemas import AgentInput
-from agentix.logger import SessionLogger
+from agentix.schemas import AgentOutput
 
 SEMAPHORE = asyncio.Semaphore(5)
 
@@ -28,9 +28,8 @@ class DelegateOutput(BaseModel):
 
 
 async def delegate_tool(input: DelegateInput, ctx: ToolContext) -> DelegateOutput:
-    agent_config = get_agent(input.agent_name)
+    get_agent(input.agent_name)  # fail fast on a bad agent name before spawning anything
 
-    # subagent's entire context here.
     task_message = (
         f"{input.task}\n\n"
         f"Your assigned blackboard keys for this task:\n"
@@ -40,39 +39,29 @@ async def delegate_tool(input: DelegateInput, ctx: ToolContext) -> DelegateOutpu
         f"Call write('{input.write_key}', result) before your final message"
     )
 
-    # subagent logger, aligned on session_id
-    sub_logger = SessionLogger(
-        session_id=str(ctx.session_id), agent_id=input.agent_name
-    )
+    async with SEMAPHORE:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "agentix", task_message,
+            "--agent-name", input.agent_name,
+            "--session-id", str(ctx.session_id),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
 
-    agent_input = AgentInput(
-        task=task_message, session_id=str(ctx.session_id), agent_id=input.agent_name
-    )
-
-    from agentix.loop import run
-
-    try:
-        # semaphore wraps full inner loop
-        async with SEMAPHORE:
-            result = await run(
-                agent_input=agent_input,
-                logger=sub_logger,
-                agent_config=agent_config,
-                pool=ctx.pool,
-            )
-    except Exception as e:
+    if proc.returncode != 0:
         return DelegateOutput(
             agent_name=input.agent_name,
             outcome="failure",
             session_id=str(ctx.session_id),
             total_input_tokens=0,
             total_output_tokens=0,
-            error_details=str(e),
-            error_type=type(e).__name__,
+            error_type="ProcessCrash",
+            error_details=stderr.decode("utf-8", errors="replace")[-2000:],
         )
-    finally:
-        sub_logger.close()
 
+    last_line = stdout.decode("utf-8", errors="replace").strip().splitlines()[-1]
+    result = AgentOutput.model_validate_json(last_line)
     return DelegateOutput(
         agent_name=input.agent_name,
         outcome=result.outcome,

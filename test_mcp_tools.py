@@ -33,7 +33,7 @@ SKIP = "\033[33mSKIP\033[0m"
 def _make_ctx(session_id: uuid.UUID | None = None) -> ToolContext:
     sid = session_id or uuid.uuid4()
     # Logger writes to sessions/<sid>/audit.jsonl; no pool needed for web tools
-    logger = SessionLogger(str(sid), agent_id="test", pool=None)
+    logger = SessionLogger(str(sid), agent_id="test")
     return ToolContext(
         session_id=sid,
         agent_id="test",

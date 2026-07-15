@@ -66,7 +66,7 @@ async def test_research(pool) -> bool:
         "Call read('research_input') first. "
         "Call write('research_output', result) before your final message."
     )
-    logger = SessionLogger(str(session_id), agent_id="research", pool=pool)
+    logger = SessionLogger(str(session_id), agent_id="research")
     agent_input = AgentInput(
         task=task_message,
         session_id=str(session_id),
@@ -148,7 +148,7 @@ async def test_writing(pool) -> bool:
         "Call read('writing_input') first. "
         "Call write('writing_output', result) before your final message."
     )
-    logger = SessionLogger(str(session_id), agent_id="writing", pool=pool)
+    logger = SessionLogger(str(session_id), agent_id="writing")
     agent_input = AgentInput(
         task=task_message,
         session_id=str(session_id),
@@ -202,7 +202,7 @@ async def test_data(pool) -> bool:
         "Call read('data_input') first. "
         "Call write('data_output', result) before your final message."
     )
-    logger = SessionLogger(str(session_id), agent_id="data", pool=pool)
+    logger = SessionLogger(str(session_id), agent_id="data")
     agent_input = AgentInput(
         task=task_message,
         session_id=str(session_id),
@@ -262,7 +262,7 @@ async def test_comms(pool) -> bool:
         "Call read('comms_input') first. "
         "Call write('comms_output', result) before your final message."
     )
-    logger = SessionLogger(str(session_id), agent_id="comms", pool=pool)
+    logger = SessionLogger(str(session_id), agent_id="comms")
     agent_input = AgentInput(
         task=task_message,
         session_id=str(session_id),
@@ -330,7 +330,7 @@ async def test_critic(pool) -> bool:
         "Call read('critic_input') first. "
         "Call write('critique_result', result) before your final message."
     )
-    logger = SessionLogger(str(session_id), agent_id="critic", pool=pool)
+    logger = SessionLogger(str(session_id), agent_id="critic")
     agent_input = AgentInput(
         task=task_message,
         session_id=str(session_id),
